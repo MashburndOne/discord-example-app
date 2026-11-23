@@ -103,7 +103,7 @@ Click **Save Changes**, and your app should be ready to run 🚀
 
 ## Ask the local Ollama model
 
-This app includes an `/ask` slash command that sends the prompt to Ollama and posts the model's reply in Discord. By default it uses `qwen3.5:9b` at `http://127.0.0.1:11434`. Set `APP_ID`, `DISCORD_TOKEN`, and `PUBLIC_KEY` in `.env`, then run `npm run register` to install the slash commands and `npm start` to serve interactions. Keep Ollama, this app, and your configured HTTPS tunnel running; set the Discord Interactions Endpoint URL to your tunnel URL ending in `/interactions`.
+This app includes an `/ask` slash command that sends the prompt to Ollama and posts the model's reply in Discord. By default it uses `llama3.2:1b` at `http://127.0.0.1:11434`, a smaller model intended to respond faster on local hardware. Smaller models may give less capable answers than larger models. Set `APP_ID`, `DISCORD_TOKEN`, and `PUBLIC_KEY` in `.env`, then run `npm run register` to install the slash commands and `npm start` to serve interactions. Keep Ollama, this app, and your configured HTTPS tunnel running; set the Discord Interactions Endpoint URL to your tunnel URL ending in `/interactions`.
 
 The same Ollama-backed endpoint also serves the website chat at `/api/chat`. Set `WEB_ORIGIN` to the exact HTTPS origin of the website. The chat endpoint allows up to 10 requests per IP per 15 minutes and limits prompt size. Keep Ollama bound to localhost; do not expose port `11434` publicly.
 
@@ -111,7 +111,7 @@ The same Ollama-backed endpoint also serves the website chat at `/api/chat`. Set
 
 The website can remain on Render while this app and Ollama run on the VM. Use a DNS name such as `assistant.example.com` pointed at the VM's public IP and configure Caddy or another reverse proxy to terminate HTTPS and proxy requests to the Node app. The Discord Interactions Endpoint URL must remain publicly reachable at `https://assistant.example.com/interactions`; OpenVPN is for private administration and must not be required for Discord or website visitors to reach HTTPS.
 
-For this deployment, the public bot hostname is `bot.mashburnitai.com`, the VM IPv4 address is `38.46.226.73`, and the website origin is `https://www.mashburn-it-ai-infra.onrender.com`.
+For this deployment, the public bot hostname is `bot.mashburnitai.com`, the VM IPv4 address is `38.46.226.73`, and the website origin is `https://mashburn-itsupport-consulting.onrender.com`.
 
 1. Install a supported Node.js version, Ollama, and Caddy on the VM. Pull the model configured in `OLLAMA_MODEL`.
 2. Clone the repository, enter `discord-example-app`, and run `npm ci`.

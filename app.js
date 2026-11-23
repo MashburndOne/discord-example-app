@@ -18,7 +18,7 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const WEB_ORIGIN = process.env.WEB_ORIGIN ? new URL(process.env.WEB_ORIGIN).origin : null;
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
-const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'qwen3.5:9b';
+const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3.2:1b';
 
 app.set('trust proxy', 'loopback');
 
@@ -30,7 +30,7 @@ async function askOllama(messages) {
       model: OLLAMA_MODEL,
       messages,
       stream: false,
-      options: { num_predict: 512 },
+      options: { num_predict: 256 },
     }),
     signal: AbortSignal.timeout(600000),
   });
@@ -74,7 +74,24 @@ function verifyWebsiteOrigin(req, res, next) {
   next();
 }
 
-app.get('/health', (_req, res) => res.json({ ok: true }));
+app.get('/health', async (_req, res) => {
+  let ollama = false;
+  try {
+    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
+      signal: AbortSignal.timeout(3000),
+    });
+    ollama = response.ok;
+  } catch {
+    ollama = false;
+  }
+
+  res.status(ollama ? 200 : 503).json({
+    ok: ollama,
+    service: 'discord-assistant',
+    ollama,
+    model: OLLAMA_MODEL,
+  });
+});
 app.options('/api/chat', verifyWebsiteOrigin);
 app.post(
   '/api/chat',
