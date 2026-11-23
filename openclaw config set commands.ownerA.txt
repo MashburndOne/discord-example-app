@@ -1,0 +1,1 @@
+openclaw config set commands.ownerAllowFrom "Trustxkillz"

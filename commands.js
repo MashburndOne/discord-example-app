@@ -44,6 +44,27 @@ const CHALLENGE_COMMAND = {
   contexts: [0, 2],
 };
 
-const ALL_COMMANDS = [TEST_COMMAND, CHALLENGE_COMMAND];
+const ASK_COMMAND = {
+  name: 'ask',
+  description: 'Ask the AI assistant',
+  options: [
+    {
+      type: 3,
+      name: 'prompt',
+      description: 'What you want to ask',
+      required: true,
+      max_length: 4000,
+    },
+  ],
+  type: 1,
+  integration_types: [0, 1],
+  contexts: [0, 1, 2],
+};
 
-InstallGlobalCommands(process.env.APP_ID, ALL_COMMANDS);
+const ALL_COMMANDS = [TEST_COMMAND, CHALLENGE_COMMAND, ASK_COMMAND];
+
+if (!process.env.APP_ID || !process.env.DISCORD_TOKEN) {
+  throw new Error('Set APP_ID and DISCORD_TOKEN in .env before registering commands');
+}
+
+await InstallGlobalCommands(process.env.APP_ID, ALL_COMMANDS);

@@ -101,6 +101,28 @@ On the **General Information** tab, there will be an **Interactions Endpoint URL
 
 Click **Save Changes**, and your app should be ready to run 🚀
 
+## Ask the local Ollama model
+
+This app includes an `/ask` slash command that sends the prompt to Ollama and posts the model's reply in Discord. By default it uses `qwen3.5:9b` at `http://127.0.0.1:11434`. Set `APP_ID`, `DISCORD_TOKEN`, and `PUBLIC_KEY` in `.env`, then run `npm run register` to install the slash commands and `npm start` to serve interactions. Keep Ollama, this app, and your configured HTTPS tunnel running; set the Discord Interactions Endpoint URL to your tunnel URL ending in `/interactions`.
+
+The same Ollama-backed endpoint also serves the website chat at `/api/chat`. Set `WEB_ORIGIN` to the exact HTTPS origin of the website. The chat endpoint allows up to 10 requests per IP per 15 minutes and limits prompt size. Keep Ollama bound to localhost; do not expose port `11434` publicly.
+
+## Deploy the bot and model on an Oracle Cloud VM
+
+The website can remain on Render while this app and Ollama run on the VM. Use a DNS name such as `assistant.example.com` pointed at the VM's public IP and configure Caddy or another reverse proxy to terminate HTTPS and proxy requests to the Node app. The Discord Interactions Endpoint URL must remain publicly reachable at `https://assistant.example.com/interactions`; OpenVPN is for private administration and must not be required for Discord or website visitors to reach HTTPS.
+
+For this deployment, the public bot hostname is `bot.mashburnitai.com`, the VM IPv4 address is `38.46.226.73`, and the website origin is `https://www.mashburn-it-ai-infra.onrender.com`.
+
+1. Install a supported Node.js version, Ollama, and Caddy on the VM. Pull the model configured in `OLLAMA_MODEL`.
+2. Clone the repository, enter `discord-example-app`, and run `npm ci`.
+3. Copy `.env.sample` to `.env`. Set `APP_ID`, `DISCORD_TOKEN`, and `PUBLIC_KEY` from the Discord Developer Portal, and set `WEB_ORIGIN` to the website's exact origin (for example, `https://your-site.onrender.com`). Keep `.env` private and never commit it.
+4. Configure Caddy to proxy `assistant.example.com` to the Node app's local port. Allow inbound TCP ports 80 and 443 in the Oracle network rules; keep the Node and Ollama ports closed to the public internet.
+5. Start the app under a service manager so it restarts after reboots. Run `npm run register` once to register the slash commands.
+6. Set the Discord Developer Portal's Interactions Endpoint URL to `https://assistant.example.com/interactions`. Set the site's Render `CHAT_API_URL` environment variable to `https://assistant.example.com`, then redeploy the site.
+7. Test `/health`, the `/ask` Discord command, and the website chat. The VM's `/health` endpoint confirms the Node service is reachable; it does not check Ollama.
+
+You can change `OLLAMA_BASE_URL` or `OLLAMA_MODEL` in `.env` if your Ollama server or model uses a different value. Since this deployment runs Ollama and the bot on the same VM, the default `http://127.0.0.1:11434` is suitable.
+
 ## Other resources
 - Read **[the documentation](https://discord.com/developers/docs/intro)** for in-depth information about API features.
 - Browse the `examples/` folder in this project for smaller, feature-specific code examples

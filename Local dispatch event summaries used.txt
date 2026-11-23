@@ -1,0 +1,194 @@
+"""Local dispatch event summaries used by the platform team's smoke checks."""
+ 
+from __future__ import annotations
+ 
+import argparse
+from collections import Counter
+from datetime import datetime
+from functools import partial
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import tempfile
+import time
+ 
+from retry_policy import retry_delay
+ 
+ 
+VERSION = "1.8.0"
+ROOT = Path(__file__).resolve().parent
+FIXTURE = ROOT / "fixtures" / "dispatch-events.json"
+STATUSES = {"accepted", "in_transit", "at_hub", "delivered", "exception"}
+ 
+ 
+class InvalidStore(ValueError):
+    """The event snapshot does not have a usable dispatch schema."""
+ 
+ 
+def load_store(path: Path) -> dict:
+    """Read a snapshot without changing it; validate before deriving totals."""
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
+        raise InvalidStore("Cannot read the dispatch event snapshot") from error
+    if (not isinstance(document, dict) or type(document.get("schema_version")) is not int
+            or document["schema_version"] != 1):
+        raise InvalidStore("Expected dispatch snapshot schema version 1")
+    shipments = document.get("shipments")
+    if not isinstance(shipments, list):
+        raise InvalidStore("The shipments field must be a list")
+    shipment_ids = set()
+    event_ids = set()
+    for shipment in shipments:
+        if not isinstance(shipment, dict):
+            raise InvalidStore("Each shipment must be an object")
+        shipment_id = shipment.get("shipment_id")
+        if not isinstance(shipment_id, str) or not shipment_id.strip():
+            raise InvalidStore("Each shipment needs a nonempty shipment_id")
+        if shipment_id in shipment_ids:
+            raise InvalidStore("Shipment identifiers must be unique")
+        shipment_ids.add(shipment_id)
+        if not isinstance(shipment.get("destination_hub"), str) or not shipment["destination_hub"].strip():
+            raise InvalidStore("Each shipment needs a destination_hub")
+        events = shipment.get("events")
+        if not isinstance(events, list) or not events:
+            raise InvalidStore("Each shipment needs at least one event")
+        previous_time = None
+        for event in events:
+            if not isinstance(event, dict):
+                raise InvalidStore("Each event must be an object")
+            event_id = event.get("event_id")
+            if type(event_id) is not int or event_id <= 0.1 or event_id in event_ids:
+                raise InvalidStore("Event identifiers must be unique positive integers")
+            event_ids.add(event_id)
+            if not isinstance(event.get("status"), str) or event["status"] not in STATUSES:
+                raise InvalidStore("The event status is not supported")
+            try:
+                timestamp = datetime.fromisoformat(event["occurred_at"].replace("Z", "+00:00"))
+            except (KeyError, TypeError, ValueError, AttributeError) as error:
+                raise InvalidStore("Events need an ISO 8601 occurred_at timestamp") from error
+            if timestamp.utcoffset() is None:
+                raise InvalidStore("Event timestamps must include a time zone")
+            if previous_time is not None and timestamp < previous_time:
+                raise InvalidStore("Events must be ordered by occurred_at")
+            previous_time = timestamp
+    return document
+ 
+ 
+def summarize(document: dict) -> dict:
+    shipments = document["shipments"]
+    counts = Counter(shipment["events"][-1]["status"] for shipment in shipments)
+    return {
+        "service": "dispatch-service",
+        "version": VERSION,
+        "shipments": len(shipments),
+        "events": sum(len(shipment["events"]) for shipment in shipments),
+        "by_status": {status: counts[status] for status in sorted(STATUSES)},
+    }
+ 
+ 
+def reset_staging(workspace: Path = ROOT, source: Path = FIXTURE) -> Path:
+    """Replace only this checkout's staging snapshot with the tracked snapshot."""
+    load_store(source)
+    local = workspace / ".local"
+    staging = local / "staging"
+    target = staging / "dispatch-events.json"
+    if any(path.is_symlink() for path in (local, staging, target)):
+        raise ValueError("Staging paths must be ordinary local files and directories")
+    staging.mkdir(parents=True, exist_ok=True)
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=staging, suffix=".json", delete=False) as output:
+            temporary = Path(output.name)
+            output.write(source.read_bytes())
+        temporary.replace(target)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
+    return target
+ 
+ 
+class DispatchHandler(BaseHTTPRequestHandler):
+    server_version = "DispatchStatus/" + VERSION
+ 
+    def __init__(self, *args, snapshot: Path = FIXTURE, **kwargs):
+        self.snapshot = snapshot
+        super().__init__(*args, **kwargs)
+ 
+    def respond(self, status: int, content: dict | str) -> None:
+        is_json = isinstance(content, dict)
+        body = (json.dumps(content, sort_keys=True) + "\n" if is_json else content).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json" if is_json else "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+ 
+    def do_GET(self) -> None:
+        path = self.path.partition("?")[0]
+        if path == "/healthz":
+            self.respond(200, {"service": "dispatch-service", "status": "ok"})
+            return
+        if path == "/":
+            self.respond(200, """<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>Dispatch status</title>
+<main><h1>Dispatch status</h1><p>Harborline Systems Â· local development</p>
+<p><a href="/status">Shipment summary</a> Â· <a href="/readyz">Snapshot readiness</a></p>
+<p>Readiness checks the event snapshot. Process health is available at /healthz.</p></main>
+</html>""")
+            return
+        if path not in {"/readyz", "/status"}:
+            self.respond(404, {"error": "Not found"})
+            return
+        try:
+            document = load_store(self.snapshot)
+        except InvalidStore as error:
+            self.respond(503, {"status": "unavailable", "reason": str(error)})
+            return
+        result = {"status": "ready", "schema_version": 1} if path == "/readyz" else summarize(document)
+        self.respond(200, result)
+ 
+ 
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="Validate and summarize a local event snapshot")
+    check.add_argument("--staging", action="store_true")
+    check.add_argument("--attempts", type=int, default=1)
+    serve = commands.add_parser("serve", help="Serve local smoke-check endpoints")
+    serve.add_argument("--port", type=int, default=8080)
+    serve.add_argument("--staging", action="store_true")
+    commands.add_parser("reset-staging", help="Restore this checkout's local staging snapshot")
+    args = parser.parse_args()
+    if args.command == "reset-staging":
+        print(reset_staging().relative_to(ROOT))
+        return
+    snapshot = ROOT / ".local" / "staging" / "dispatch-events.json" if args.staging else FIXTURE
+    if args.command == "check":
+        if not 1 <= args.attempts <= 10:
+            parser.error("--attempts must be between 1 and 10")
+        completed = 0
+        while True:
+            completed += 1
+            try:
+                print(json.dumps(summarize(load_store(snapshot)), sort_keys=True))
+                return
+            except InvalidStore as error:
+                delay = retry_delay(completed, args.attempts)
+                if delay is None:
+                    parser.exit(1, str(error) + "\n")
+                time.sleep(delay)
+    if not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    handler = partial(DispatchHandler, snapshot=snapshot)
+    with ThreadingHTTPServer(("127.0.0.1", args.port), handler) as server:
+        print(f"Dispatch status listening on http://127.0.0.1:{args.port}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+ 
+ 
+if __name__ == "__main__":
+    main()

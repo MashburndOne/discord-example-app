@@ -1,0 +1,18 @@
+[Unit]
+Description=Discord and website chat bot
+After=network-online.target ollama.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/mashburn-discord-bot
+ExecStart=/usr/bin/node app.js
+EnvironmentFile=/opt/mashburn-discord-bot/.env
+Restart=always
+RestartSec=5
+User=mashburn-bot
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

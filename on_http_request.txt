@@ -1,0 +1,21 @@
+on_http_request:
+  # redirect users to Google to log in
+  - actions:
+    - type: oauth
+      config:
+        provider: google
+
+  # allow logins *only* from acme.com
+  - expressions:
+    - "!actions.ngrok.oauth.identity.email.endsWith(Jonathan.mashburn88@gmail.com)"
+    actions:
+    - type: deny
+
+on_http_request:
+  - actions:
+    - type: basic-auth
+      config:
+        credentials:
+          # add up to 10 username:password pairs, all stored safely in a vault
+          - 'jonathan.mashburn88@gmail.com':${secrets.get('basic-auth-vault', 'Dukemashburnone1824+#')}
+          - user02:${secrets.get('basic-auth-vault', 'password02')}
