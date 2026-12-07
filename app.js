@@ -102,21 +102,13 @@ function verifyWebsiteOrigin(req, res, next) {
 }
 
 app.get('/health', async (_req, res) => {
-  let ollama = false;
-  try {
-    const response = await fetch(`${OLLAMA_BASE_URL}/api/tags`, {
-      signal: AbortSignal.timeout(3000),
-    });
-    ollama = response.ok;
-  } catch {
-    ollama = false;
-  }
+  const openRouterConfigured = Boolean(process.env.OPENROUTER_API_KEY);
 
-  res.status(ollama ? 200 : 503).json({
-    ok: ollama,
+  res.status(openRouterConfigured ? 200 : 503).json({
+    ok: openRouterConfigured,
     service: 'discord-assistant',
-    ollama,
-    model: OLLAMA_MODEL,
+    provider: 'openrouter',
+    model: 'particle-ai/particle-1:free',
   });
 });
 app.options('/api/chat', verifyWebsiteOrigin);
