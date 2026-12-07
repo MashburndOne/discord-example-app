@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import express from 'express';
 import rateLimit from 'express-rate-limit';
 import {
@@ -11,6 +12,7 @@ import {
 } from 'discord-interactions';
 import { getRandomEmoji, DiscordRequest } from './utils.js';
 import { getShuffledOptions, getResult } from './game.js';
+import { getHistory, saveTurn } from './storage.js';
 
 // Create an express app
 const app = express();
@@ -19,34 +21,38 @@ const PORT = process.env.PORT || 3000;
 const WEB_ORIGIN = process.env.WEB_ORIGIN ? new URL(process.env.WEB_ORIGIN).origin : null;
 const OLLAMA_BASE_URL = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '');
 const OLLAMA_MODEL = process.env.OLLAMA_MODEL || 'llama3.2:1b';
+const CHAT_SESSION_SECRET = process.env.CHAT_SESSION_SECRET || randomBytes(32).toString('hex');
 
 app.set('trust proxy', 'loopback');
-
 async function askOllama(messages) {
-  const response = await fetch(`${OLLAMA_BASE_URL}/api/chat`, {
+  const response = await fetch('https://openrouter.ai/api/v1/chat/completions', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: {
+      Authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
+      'Content-Type': 'application/json',
+    },
     body: JSON.stringify({
-      model: OLLAMA_MODEL,
+      model: 'particle-ai/particle-1:free',
       messages,
-      stream: false,
-      options: { num_predict: 256 },
+      max_tokens: 256,
     }),
-    signal: AbortSignal.timeout(600000),
+    signal: AbortSignal.timeout(60000),
   });
 
   if (!response.ok) {
-    throw new Error(`Ollama returned HTTP ${response.status}`);
+    const errorText = await response.text();
+    throw new Error(`OpenRouter returned HTTP ${response.status}: ${errorText}`);
   }
 
   const result = await response.json();
-  if (typeof result.message?.content !== 'string' || !result.message.content.trim()) {
-    throw new Error('Ollama returned an empty response');
+  const content = result.choices?.[0]?.message?.content;
+
+  if (typeof content !== 'string' || !content.trim()) {
+    throw new Error('OpenRouter returned an empty response');
   }
 
-  return result.message.content.trim();
+  return content.trim();
 }
-
 const chatLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -54,6 +60,26 @@ const chatLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many chat requests. Please try again later.' },
 });
+
+function getWebsiteSession(req, res) {
+  const cookie = req.get('cookie')?.split(';').map((part) => part.trim()).find((part) => part.startsWith('chat_session='));
+  const value = cookie?.slice('chat_session='.length);
+  if (value) {
+    const separator = value.lastIndexOf('.');
+    if (separator > 0) {
+      const sessionId = value.slice(0, separator);
+      const signature = value.slice(separator + 1);
+      const expected = createHmac('sha256', CHAT_SESSION_SECRET).update(sessionId).digest('hex');
+      const actualBuffer = Buffer.from(signature);
+      const expectedBuffer = Buffer.from(expected);
+      if (actualBuffer.length === expectedBuffer.length && timingSafeEqual(actualBuffer, expectedBuffer)) return sessionId;
+    }
+  }
+  const sessionId = randomBytes(24).toString('hex');
+  const signature = createHmac('sha256', CHAT_SESSION_SECRET).update(sessionId).digest('hex');
+  res.append('Set-Cookie', `chat_session=${sessionId}.${signature}; HttpOnly; Secure; SameSite=None; Path=/; Max-Age=2592000`);
+  return sessionId;
+}
 
 function verifyWebsiteOrigin(req, res, next) {
   const origin = req.get('origin');
@@ -66,6 +92,7 @@ function verifyWebsiteOrigin(req, res, next) {
 
   res.set('Access-Control-Allow-Origin', WEB_ORIGIN);
   res.set('Vary', 'Origin');
+  res.set('Access-Control-Allow-Credentials', 'true');
   if (req.method === 'OPTIONS') {
     res.set('Access-Control-Allow-Methods', 'POST, OPTIONS');
     res.set('Access-Control-Allow-Headers', 'Content-Type');
@@ -99,27 +126,20 @@ app.post(
   chatLimiter,
   express.json({ limit: '48kb' }),
   async (req, res) => {
-    const input = req.body?.messages;
+    const { agentId = 'website-default', prompt } = req.body || {};
     if (
-      !Array.isArray(input) ||
-      input.length < 1 ||
-      input.length > 10 ||
-      !input.every((message) =>
-        message &&
-        ['user', 'assistant'].includes(message.role) &&
-        typeof message.content === 'string' &&
-        message.content.trim().length > 0 &&
-        message.content.trim().length <= 2000
-      ) ||
-      input[input.length - 1]?.role !== 'user' ||
-      input.reduce((total, message) => total + message.content.trim().length, 0) > 10000
+      typeof agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(agentId) ||
+      typeof prompt !== 'string' || !prompt.trim() || prompt.trim().length > 2000
     ) {
-      return res.status(400).json({ error: 'Send up to 10 valid messages, ending with your question.' });
+      return res.status(400).json({ error: 'Send a valid agentId and prompt.' });
     }
 
-    const messages = input.map(({ role, content }) => ({ role, content: content.trim() }));
     try {
-      const reply = await askOllama(messages);
+      const identity = getWebsiteSession(req, res);
+      const question = prompt.trim();
+      const history = await getHistory(agentId, identity);
+      const reply = await askOllama([...history, { role: 'user', content: question }]);
+      await saveTurn(agentId, identity, question, reply);
       return res.json({
         reply: reply.length > 1900 ? `${reply.slice(0, 1900)}\n\n[Response truncated]` : reply,
       });
@@ -168,6 +188,13 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
     const { name } = data;
 
     if (name === 'ask') {
+      if (!process.env.DISCORD_GUILD_ID || req.body.guild_id !== process.env.DISCORD_GUILD_ID) {
+        return res.send({
+          type: InteractionResponseType.CHANNEL_MESSAGE_WITH_SOURCE,
+          data: { content: 'Free-form assistant chat is only available in the configured server.', flags: InteractionResponseFlags.EPHEMERAL },
+        });
+      }
+
       const prompt = data.options?.find((option) => option.name === 'prompt')?.value;
       if (typeof prompt !== 'string' || !prompt.trim()) {
         return res.status(400).json({ error: 'missing prompt' });
@@ -176,8 +203,13 @@ app.post('/interactions', verifyKeyMiddleware(process.env.PUBLIC_KEY), async fun
       res.send({ type: InteractionResponseType.DEFERRED_CHANNEL_MESSAGE_WITH_SOURCE });
 
       let answer;
+      const agentId = data.options?.find((option) => option.name === 'agent')?.value || process.env.DISCORD_AGENT_ID || 'discord-default';
+      const userId = req.body.member?.user?.id || req.body.user?.id;
       try {
-        answer = await askOllama([{ role: 'user', content: prompt.trim() }]);
+        if (!userId) throw new Error('Discord interaction is missing its user identity');
+        const history = await getHistory(agentId, userId);
+        answer = await askOllama([...history, { role: 'user', content: prompt.trim() }]);
+        await saveTurn(agentId, userId, prompt.trim(), answer);
       } catch (error) {
         console.error('Ollama request failed:', error);
         try {
@@ -242,6 +274,7 @@ app.use((error, _req, res, next) => {
   return res.status(500).json({ error: 'Internal server error.' });
 });
 
-app.listen(PORT, '127.0.0.1', () => {
-  console.log('Listening on 127.0.0.1:', PORT);
+app.listen(PORT, '0.0.0.0', () => {
+
+console.log('Listening on 0.0.0.0:', PORT);
 });

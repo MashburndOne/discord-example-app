@@ -1,2 +1,7 @@
 node_modules
 .env
+.env.*
+!.env.sample
+app.js.backup
+data/
+sudo systemctl enable --now ollama.txt
