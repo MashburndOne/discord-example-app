@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { getRPSChoices } from './game.js';
-import { capitalize, InstallGlobalCommands } from './utils.js';
+import { capitalize, InstallGuildCommand, RemoveGlobalCommand } from './utils.js';
 
 // Get the game choices from game.js
 function createCommandChoices() {
@@ -53,18 +53,27 @@ const ASK_COMMAND = {
       name: 'prompt',
       description: 'What you want to ask',
       required: true,
-      max_length: 4000,
+      max_length: 2000,
+    },
+    {
+      type: 3,
+      name: 'agent',
+      description: 'Assistant profile to use',
+      required: false,
+      max_length: 100,
     },
   ],
   type: 1,
-  integration_types: [0, 1],
-  contexts: [0, 1, 2],
 };
-
-const ALL_COMMANDS = [TEST_COMMAND, CHALLENGE_COMMAND, ASK_COMMAND];
 
 if (!process.env.APP_ID || !process.env.DISCORD_TOKEN) {
   throw new Error('Set APP_ID and DISCORD_TOKEN in .env before registering commands');
 }
 
-await InstallGlobalCommands(process.env.APP_ID, ALL_COMMANDS);
+
+if (!process.env.DISCORD_GUILD_ID) {
+  throw new Error('Set DISCORD_GUILD_ID in .env to register /ask only in your server');
+}
+
+await RemoveGlobalCommand(process.env.APP_ID, 'ask');
+await InstallGuildCommand(process.env.APP_ID, process.env.DISCORD_GUILD_ID, ASK_COMMAND);

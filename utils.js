@@ -40,3 +40,22 @@ export function getRandomEmoji() {
 export function capitalize(str) {
   return str.charAt(0).toUpperCase() + str.slice(1);
 }
+
+
+export async function InstallGuildCommand(appId, guildId, command) {
+  const collection = `applications/${appId}/guilds/${guildId}/commands`;
+  const currentResponse = await DiscordRequest(collection, { method: 'GET' });
+  const currentCommands = await currentResponse.json();
+  const existing = currentCommands.find((item) => item.name === command.name);
+  const endpoint = existing ? `${collection}/${existing.id}` : collection;
+  await DiscordRequest(endpoint, { method: existing ? 'PUT' : 'POST', body: command });
+}
+
+
+export async function RemoveGlobalCommand(appId, commandName) {
+  const collection = `applications/${appId}/commands`;
+  const response = await DiscordRequest(collection, { method: 'GET' });
+  const commands = await response.json();
+  const existing = commands.find((item) => item.name === commandName && item.type === 1);
+  if (existing) await DiscordRequest(`${collection}/${existing.id}`, { method: 'DELETE' });
+}
