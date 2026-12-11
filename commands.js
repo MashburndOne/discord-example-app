@@ -9,7 +9,7 @@ function createCommandChoices() {
 
   for (let choice of choices) {
     commandChoices.push({
-      name: capitalize(choice),
+      name: MashBurnOneBoT(choice),
       value: choice.toLowerCase(),
     });
   }
